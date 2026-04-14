@@ -1,0 +1,73 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function callerUserDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+    function callerOrgId() {
+      return callerUserDoc().data.orgId;
+    }
+    function sameOrg(orgId) {
+      return request.auth != null && callerOrgId() == orgId;
+    }
+    function callerIsOwner(orgId) {
+      return sameOrg(orgId) && callerUserDoc().data.role == 'owner';
+    }
+
+    match /organizations/{orgId} {
+      allow read:   if sameOrg(orgId);
+      allow create: if request.auth != null
+                    && request.resource.data.ownerUid == request.auth.uid;
+      allow update: if callerIsOwner(orgId);
+      allow delete: if false;
+
+      match /notes/{noteId} {
+        allow read:   if sameOrg(orgId);
+        allow create: if sameOrg(orgId)
+                      && request.resource.data.authorUid == request.auth.uid;
+        allow update, delete:
+                      if sameOrg(orgId)
+                      && resource.data.authorUid == request.auth.uid;
+      }
+
+      match /tasks/{taskId} {
+        allow read:   if sameOrg(orgId);
+        allow create: if sameOrg(orgId);
+        allow update: if sameOrg(orgId);
+        allow delete: if sameOrg(orgId)
+                      && (resource.data.createdByUid == request.auth.uid
+                          || callerIsOwner(orgId));
+      }
+    }
+
+    match /users/{uid} {
+      allow read: if request.auth != null
+                  && (request.auth.uid == uid
+                      || callerOrgId() == resource.data.orgId);
+
+      allow create: if request.auth.uid == uid
+                    && (
+                      // Owner self-create during org signup.
+                      request.resource.data.role == 'owner'
+                      ||
+                      // Member joining via invite: token must match org.
+                      (request.resource.data.role == 'member'
+                       && get(/databases/$(database)/documents/organizations/$(request.resource.data.orgId)).data.inviteToken
+                          == request.resource.data.joinToken)
+                    );
+
+      // Users can update their own doc but must not change privileged fields.
+      allow update: if request.auth.uid == uid
+                    && request.resource.data.orgId == resource.data.orgId
+                    && request.resource.data.role == resource.data.role;
+
+      // Owner can remove members of their org (but not themselves or another owner).
+      allow delete: if request.auth.uid != uid
+                    && resource.data.role == 'member'
+                    && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'owner'
+                    && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.orgId == resource.data.orgId;
+    }
+  }
+}
